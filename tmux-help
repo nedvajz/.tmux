@@ -35,8 +35,14 @@ WINDOWS
   C-s c          new window (inherits path)
   C-s n          new window from ticket: prompts "ticket: ", then opens
                claude (left, named session) + shell (right, project dir);
-               "em3-26 auth" -> window & claude session named "em3-26-auth"
+               "em3-26 auth" -> window & claude session named "em3-26-auth";
+               resumes the newest closed claude session of that name in the
+               same project, starts a fresh one only if none exists
                (shell: `tt em3-26 auth` does the same from the terminal)
+  C-s N          same template, but in the CURRENT window: renames it to the
+               slug, runs claude in this pane, adds the shell pane next to it
+               (only if the window is still single-pane); needs a free shell
+               in the pane -- use it after cd-ing to the project dir
   C-s [          previous window
   C-s ]          next window
   C-s Tab        last window
