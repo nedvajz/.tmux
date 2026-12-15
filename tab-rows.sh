@@ -1,0 +1,125 @@
+#!/opt/homebrew/bin/bash
+# Splits every session's window list over as many status lines as it needs
+# (tmux draws at most 5). Per window it sets @tab_row (the line the tab is
+# drawn on) and @tab_row_end (last tab on its line, drawn without a trailing
+# separator); per session it sets the `status` line count. tab-rows.conf draws
+# the lines from these options and runs this script on window/client changes.
+#
+# The split never depends on which window is active: every line keeps room for
+# the widest active-tab expansion plus a couple of Claude status icons, so
+# switching windows or an icon change never moves tabs or resizes panes.
+#
+# $1 = socket path of the tmux server to lay out (hooks pass #{socket_path}).
+
+set -u
+
+# tmux runs hooks with a minimal PATH that may put the system tools first.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+socket=${1:-${TMUX%%,*}}
+max_lines=5
+icon_room=4
+
+tm() { tmux -S "$socket" "$@"; }
+
+session_width() {
+  local session=$1 narrowest=0 width
+  for width in $(tm list-clients -t "$session" -F '#{client_width}'); do
+    if (( narrowest == 0 || width < narrowest )); then
+      narrowest=$width
+    fi
+  done
+  if (( narrowest == 0 )); then
+    narrowest=$(tm display -p -t "$session" '#{window_width}')
+  fi
+  echo "$narrowest"
+}
+
+layout_session() {
+  local session=$1
+  local width left right separator current_status
+  read -r left right separator current_status < <(tm display -p -t "$session" \
+    '#{status-left-length} #{status-right-length} #{w:#{E:window-status-separator}} #{status}')
+  width=$(session_width "$session")
+
+  local -a ids inactive active old_row old_end
+  local id tab_width full_width row end
+  while read -r id tab_width full_width row end; do
+    ids+=("$id")
+    inactive+=("$tab_width")
+    active+=("$full_width")
+    old_row+=("$row")
+    old_end+=("$end")
+  done < <(tm list-windows -t "$session" -F \
+    '#{window_id} #{w:#{T:window-status-format}} #{w:#{T:window-status-current-format}} #{?@tab_row,#{@tab_row},0} #{?@tab_row_end,1,0}')
+  (( ${#ids[@]} == 0 )) && return
+
+  local expansion=0 i
+  for i in "${!ids[@]}"; do
+    if (( active[i] - inactive[i] > expansion )); then
+      expansion=$(( active[i] - inactive[i] ))
+    fi
+  done
+  local room=$(( expansion + icon_room ))
+  local first_line_capacity=$(( width - left - right - room ))
+  local line_capacity=$(( width - room ))
+
+  local -a new_row new_end
+  local line=0 used=0 capacity tab
+  for i in "${!ids[@]}"; do
+    tab=$(( inactive[i] + separator ))
+    capacity=$line_capacity
+    if (( line == 0 )); then
+      capacity=$first_line_capacity
+    fi
+    if (( used > 0 && used + tab > capacity && line < max_lines - 1 )); then
+      new_end[i-1]=1
+      line=$(( line + 1 ))
+      used=0
+    fi
+    used=$(( used + tab ))
+    new_row[i]=$line
+    new_end[i]=0
+  done
+  new_end[${#ids[@]}-1]=1
+
+  local -a commands=()
+  for i in "${!ids[@]}"; do
+    if [[ ${new_row[i]} != "${old_row[i]}" ]]; then
+      commands+=(set -w -t "${ids[i]}" @tab_row "${new_row[i]}" ';')
+    fi
+    if [[ ${new_end[i]} != "${old_end[i]}" ]]; then
+      if (( new_end[i] )); then
+        commands+=(set -w -t "${ids[i]}" @tab_row_end 1 ';')
+      else
+        commands+=(set -wu -t "${ids[i]}" @tab_row_end ';')
+      fi
+    fi
+  done
+
+  local wanted_status=$(( line + 1 ))
+  if (( wanted_status == 1 )); then
+    wanted_status=on
+  fi
+  if [[ $wanted_status != "$current_status" ]]; then
+    if [[ $wanted_status == on ]]; then
+      commands+=(set -u -t "$session" status ';')
+    else
+      commands+=(set -t "$session" status "$wanted_status" ';')
+    fi
+  fi
+
+  if (( ${#commands[@]} > 0 )); then
+    unset 'commands[-1]'
+    tm "${commands[@]}"
+  fi
+}
+
+# Runs triggered by a burst of hooks take turns; each reads the windows only
+# once it holds the lock, so the last one always lays out the final state.
+tm wait-for -L tab-rows
+trap 'tm wait-for -U tab-rows' EXIT
+
+for session in $(tm list-sessions -F '#{session_id}'); do
+  layout_session "$session"
+done
