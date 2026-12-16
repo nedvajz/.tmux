@@ -1,9 +1,11 @@
 #!/opt/homebrew/bin/bash
-# Splits every session's window list over as many status lines as it needs
-# (tmux draws at most 5). Per window it sets @tab_row (the line the tab is
-# drawn on) and @tab_row_end (last tab on its line, drawn without a trailing
-# separator); per session it sets the `status` line count. tab-rows.conf draws
-# the lines from these options and runs this script on window/client changes.
+# Splits every session's window list over as few status lines as it needs
+# (tmux draws at most 5) and spreads the tabs evenly over them, so lines of
+# equal-width tabs end in the same column. Per window it sets @tab_row (the
+# line the tab is drawn on) and @tab_row_end (last tab on its line, drawn
+# without a trailing separator); per session it sets the `status` line count.
+# tab-rows.conf draws the lines from these options and runs this script on
+# window/client changes.
 #
 # The split never depends on which window is active: every line keeps room for
 # the widest active-tab expansion plus a couple of Claude status icons, so
@@ -41,6 +43,46 @@ session_width() {
   echo "$narrowest"
 }
 
+# Is line `line` too full for the next tab (width `tab`)?
+line_full() {
+  if (( placed >= share )); then
+    return 0
+  fi
+  (( used + tab > capacity[line] ))
+}
+
+# Puts the tabs on lines in window order, at most `share` tabs per line, where
+# share spreads the tabs not placed yet evenly over the lines left out of
+# `lines`; spread_tabs 1 just fills every line as far as its width allows.
+# Reads ids, tab_widths and capacity; sets new_row, new_end and lines_used.
+spread_tabs() {
+  local lines=$1 line=0 used=0 placed=0 share i tab lines_left
+  share=${#ids[@]}
+  if (( lines > 1 )); then
+    share=$(( (${#ids[@]} + lines - 1) / lines ))
+  fi
+  for i in "${!ids[@]}"; do
+    tab=${tab_widths[i]}
+    if (( placed > 0 && line < max_lines - 1 )) && line_full; then
+      new_end[i-1]=1
+      line=$(( line + 1 ))
+      lines_left=$(( lines - line ))
+      if (( lines_left < 1 )); then
+        lines_left=1
+      fi
+      share=$(( (${#ids[@]} - i + lines_left - 1) / lines_left ))
+      used=0
+      placed=0
+    fi
+    used=$(( used + tab ))
+    placed=$(( placed + 1 ))
+    new_row[i]=$line
+    new_end[i]=0
+  done
+  new_end[${#ids[@]}-1]=1
+  lines_used=$(( line + 1 ))
+}
+
 layout_session() {
   local session=$1
   local width left right separator current_status
@@ -67,27 +109,26 @@ layout_session() {
     fi
   done
   local room=$(( expansion + icon_room ))
-  local first_line_capacity=$(( width - left - right - room ))
-  local line_capacity=$(( width - room ))
+  local -a tab_widths capacity
+  for i in "${!ids[@]}"; do
+    tab_widths[i]=$(( inactive[i] + separator ))
+  done
+  # Line 0 holds status-left/right; the other lines are indented by
+  # status-left-length so their tabs line up under line 0's.
+  capacity[0]=$(( width - left - right - room ))
+  for (( i = 1; i < max_lines; i++ )); do
+    capacity[i]=$(( width - left - room ))
+  done
 
   local -a new_row new_end
-  local line=0 used=0 capacity tab
-  for i in "${!ids[@]}"; do
-    tab=$(( inactive[i] + separator ))
-    capacity=$line_capacity
-    if (( line == 0 )); then
-      capacity=$first_line_capacity
-    fi
-    if (( used > 0 && used + tab > capacity && line < max_lines - 1 )); then
-      new_end[i-1]=1
-      line=$(( line + 1 ))
-      used=0
-    fi
-    used=$(( used + tab ))
-    new_row[i]=$line
-    new_end[i]=0
+  local lines_used lines
+  spread_tabs 1
+  lines=$lines_used
+  spread_tabs "$lines"
+  while (( lines_used > lines && lines < max_lines )); do
+    lines=$(( lines + 1 ))
+    spread_tabs "$lines"
   done
-  new_end[${#ids[@]}-1]=1
 
   local -a commands=()
   for i in "${!ids[@]}"; do
@@ -103,7 +144,7 @@ layout_session() {
     fi
   done
 
-  local wanted_status=$(( line + 1 ))
+  local wanted_status=$lines_used
   if (( wanted_status == 1 )); then
     wanted_status=on
   fi

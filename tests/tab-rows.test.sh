@@ -2,10 +2,13 @@
 # Acceptance tests for the multi-row window list (tab-rows.conf + tab-rows.sh).
 #
 # Spec:
-#   - inactive tabs show the window name cut to 12 chars + "…", the active tab
-#     shows the full name
-#   - windows flow into as many status lines as needed (max 5); a session whose
-#     tabs fit stays on a single line
+#   - every inactive tab is exactly 21 columns wide whatever its Claude icons
+#     and window number: the name gets the room left, cut with "…" when long,
+#     padded with spaces when short; the active tab shows the full name
+#   - windows flow into as many status lines as needed (max 5), spread evenly
+#     (tab counts per line differ by at most one); a session whose tabs fit
+#     stays on a single line
+#   - the first tab of every line starts in the same column, so tabs line up
 #   - the split does not change when another window becomes active, and every
 #     line still fits the terminal width whichever window is active, even when
 #     a Claude status icon is added to a tab
@@ -128,22 +131,27 @@ new_session busy \
 relayout
 
 echo "labels"
+inactive_widths() { t list-windows -t "$1" -F '#{w:#{T:window-status-format}}' | sort -u | tr '\n' ' '; }
+check "every inactive tab is 21 columns wide, 0-4 icons, 1-2 digit numbers  ($(inactive_widths busy))" \
+  [ "$(inactive_widths busy)" = "21 " ]
+check "every inactive tab without icons is 21 columns wide  ($(inactive_widths small))" \
+  [ "$(inactive_widths small)" = "21 " ]
 label=$(t display -p -t busy:2 '#{T:window-status-format}')
-check "inactive tab cuts the name to 12 chars + …  ($label)" \
-  grep -q ' 2:EM3-1737 tra… $' <<<"$label"
+check "a long name fills the room left and ends with …  ($label)" \
+  grep -q ' 2:EM3-1737 tran… $' <<<"$label"
+label=$(t display -p -t busy:14 '#{T:window-status-format}')
+check "a short name is padded with spaces  ($label)" \
+  grep -qE ' 14:toggl-day {2,}$' <<<"$label"
 label=$(t display -p -t busy:2 '#{T:window-status-current-format}')
 check "active tab shows the full name  ($label)" \
   grep -q ' 2:EM3-1737 transient step repeat $' <<<"$label"
-label=$(t display -p -t busy:14 '#{T:window-status-format}')
-check "a short name is not cut  ($label)" \
-  grep -q ' 14:toggl-day $' <<<"$label"
 
 echo "few windows"
 check "6 short windows keep a single status line" [ "$(status_lines small)" = on ]
 check "all of them are on line 0" [ "$(rows_snapshot small)" = "1=0 2=0 3=0 4=0 5=0 6=0 " ]
 
 echo "26 windows (em3-like)"
-check "26 windows need 3 status lines  (got $(status_lines busy))" [ "$(status_lines busy)" = 3 ]
+check "26 windows need 4 status lines  (got $(status_lines busy))" [ "$(status_lines busy)" = 4 ]
 rows_in_order() {
   local previous=0 index row
   for index in $(t list-windows -t busy -F '#{window_index}'); do
@@ -151,9 +159,31 @@ rows_in_order() {
     (( row < previous || row > previous + 1 )) && return 1
     previous=$row
   done
-  (( previous == 2 ))
+  (( previous == 3 ))
 }
-check "windows fill lines 0..2 in index order  ($(rows_snapshot busy))" rows_in_order
+check "windows fill lines 0..3 in index order  ($(rows_snapshot busy))" rows_in_order
+line_counts() { t list-windows -t "$1" -F '#{?@tab_row,#{@tab_row},0}' | sort -n | uniq -c | awk '{print $1}' | tr '\n' ' '; }
+spread_evenly() {
+  local counts
+  read -ra counts <<<"$(line_counts "$1")"
+  local smallest=${counts[0]} largest=${counts[0]} count
+  for count in "${counts[@]}"; do
+    (( count < smallest )) && smallest=$count
+    (( count > largest )) && largest=$count
+  done
+  (( largest - smallest <= 1 ))
+}
+check "lines hold the same number of tabs, ±1  ($(line_counts busy))" spread_evenly busy
+first_tab_column() { # text before the first tab of a line is ASCII once styles are stripped
+  local text
+  text=$(line_text busy "$1")
+  text=${text%%'#[range=window|'*}
+  text=$(sed -E 's/#\[[^]]*\]//g' <<<"$text")
+  echo "${#text}"
+}
+first_tab_columns() { local line; for line in 0 1 2 3; do printf '%s ' "$(first_tab_column "$line")"; done; }
+check "the first tab of every line starts in the same column  ($(first_tab_columns))" \
+  [ "$(first_tab_columns | tr ' ' '\n' | sort -u | grep -c .)" = 1 ]
 check "every line fits the terminal whichever window is active" all_lines_fit busy
 
 each_window_on_its_line() {
@@ -161,7 +191,7 @@ each_window_on_its_line() {
   for index in $(t list-windows -t busy -F '#{window_index}'); do
     row=$(row_of busy "$index")
     name=$(t display -p -t "busy:$index" '#{=5:window_name}')
-    for line in 0 1 2; do
+    for line in 0 1 2 3; do
       text=$(line_text busy "$line")
       if [[ $line == "$row" ]]; then
         [[ $text == *" $index:$name"* ]] || { echo "    window $index missing on line $line"; return 1; }
@@ -181,12 +211,14 @@ before=$(rows_snapshot busy)
 t select-window -t busy:4
 relayout
 check "switching windows keeps the split" [ "$(rows_snapshot busy)" = "$before" ]
-check "switching windows keeps 3 lines" [ "$(status_lines busy)" = 3 ]
+check "switching windows keeps 4 lines" [ "$(status_lines busy)" = 4 ]
 
-for index in 1 12 23; do
+for index in 1 9 16 23; do
   t set -w -t "busy:$index" @cc_status "$(t show -wv -t "busy:$index" @cc_status)🔄"
 done
 check "a new Claude icon on a tab of each line still fits without a relayout" all_lines_fit busy
+check "a new Claude icon keeps inactive tabs 21 columns wide  ($(inactive_widths busy))" \
+  [ "$(inactive_widths busy)" = "21 " ]
 
 t set -wu -t busy:5 @tab_row
 check "a window without a row yet is drawn on line 0" grep -q ' 5:EM3-1' <<<"$(line_text busy 0)"
@@ -226,15 +258,15 @@ for index in $(seq 1 20); do
   t kill-window -t grow:{end}
 done
 check "closing windows drops back to one line by itself" wait_for 50 status_is grow on
-for index in $(seq 1 20); do
+for index in $(seq 1 6); do
   t new-window -d -t grow: -n "w$index"
 done
-wait_for 50 row_is grow 23 0
-check "short new windows keep one line" status_is grow on
-for index in $(seq 4 23); do
-  t rename-window -t "grow:$index" "EM3-$index some quite long ticket name"
-done
-check "renaming windows to long names adds a status line by itself" wait_for 50 several_lines grow
+wait_for 50 no_layout_running
+check "nine tabs fit one line" status_is grow on
+# A much longer full name needs more room for the active tab on every line.
+t rename-window -t grow:4 "EM3-4 a very long ticket name that takes most of a status line"
+check "renaming a window to a much longer name adds a status line by itself" \
+  wait_for 50 several_lines grow
 
 echo
 if (( failures )); then
