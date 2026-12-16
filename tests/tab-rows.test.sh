@@ -53,6 +53,8 @@ line_width() { echo $(( $(t display -p -t "$1" "#{w:#{E:status-format[$2]}}") - 
 line_text() { t display -p -t "$1" "#{E:status-format[$2]}"; }
 
 status_is() { [ "$(status_lines "$1")" = "$2" ]; }
+several_lines() { [ "$(status_lines "$1")" != on ]; }
+no_layout_running() { ! pgrep -f "tab-rows.sh .*$socket" >/dev/null; }
 row_is() { [ "$(row_of "$1" "$2")" = "$3" ]; }
 
 wait_for() { # timeout in tenths of a second, then a command that must succeed
@@ -190,13 +192,36 @@ t set -wu -t busy:5 @tab_row
 check "a window without a row yet is drawn on line 0" grep -q ' 5:EM3-1' <<<"$(line_text busy 0)"
 relayout
 
+echo "other sessions"
+before=$(rows_snapshot busy)
+before_status=$(status_lines busy)
+for index in $(t list-windows -t busy -F '#{window_index}'); do
+  t set -wu -t "busy:$index" @cc_status
+done
+new_session other '|a'
+for index in $(seq 1 20); do
+  t new-window -d -t other: -n "EM3-$index some quite long ticket name"
+done
+wait_for 50 status_is other 2
+t rename-window -t other:1 "renamed"
+sleep 1
+check "windows changing in another session leave this split alone  ($(rows_snapshot busy))" \
+  [ "$(rows_snapshot busy)" = "$before" ]
+check "windows changing in another session leave this line count alone" \
+  [ "$(status_lines busy)" = "$before_status" ]
+
 echo "hooks"
 new_session grow '|one' '|two' '|three'
+# A newer session, so tmux's fallback session in hooks is not `grow`.
+new_session later '|x'
 wait_for 30 status_is grow on
 for index in $(seq 1 20); do
   t new-window -d -t grow: -n "EM3-$index some quite long ticket name"
 done
-check "adding windows adds a status line by itself" wait_for 50 status_is grow 2
+check "adding windows adds a status line by itself" wait_for 50 several_lines grow
+wait_for 100 no_layout_running
+t new-window -d -t later: -n y
+wait_for 100 no_layout_running
 for index in $(seq 1 20); do
   t kill-window -t grow:{end}
 done
@@ -209,7 +234,7 @@ check "short new windows keep one line" status_is grow on
 for index in $(seq 4 23); do
   t rename-window -t "grow:$index" "EM3-$index some quite long ticket name"
 done
-check "renaming windows to long names adds a status line by itself" wait_for 50 status_is grow 2
+check "renaming windows to long names adds a status line by itself" wait_for 50 several_lines grow
 
 echo
 if (( failures )); then

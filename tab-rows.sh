@@ -9,7 +9,12 @@
 # the widest active-tab expansion plus a couple of Claude status icons, so
 # switching windows or an icon change never moves tabs or resizes panes.
 #
-# $1 = socket path of the tmux server to lay out (hooks pass #{socket_path}).
+# Hooks lay out only their own session, so a session's tabs move (and its
+# panes resize) only when its own windows or its terminal change, never
+# because of icons that happened to be showing during another session's event.
+#
+# $1 = socket path of the tmux server (hooks pass #{socket_path})
+# $2 = session id to lay out; every session when empty (config load)
 
 set -u
 
@@ -17,6 +22,7 @@ set -u
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 socket=${1:-${TMUX%%,*}}
+only_session=${2:-}
 max_lines=5
 icon_room=4
 
@@ -120,6 +126,12 @@ layout_session() {
 tm wait-for -L tab-rows
 trap 'tm wait-for -U tab-rows' EXIT
 
-for session in $(tm list-sessions -F '#{session_id}'); do
-  layout_session "$session"
+sessions=$only_session
+if [[ -z $sessions ]]; then
+  sessions=$(tm list-sessions -F '#{session_id}')
+fi
+for session in $sessions; do
+  if tm has-session -t "$session" 2>/dev/null; then
+    layout_session "$session"
+  fi
 done
