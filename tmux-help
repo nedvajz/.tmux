@@ -47,6 +47,11 @@ WINDOWS
   C-s ]          next window
   C-s Tab        last window
   C-s ,          rename window
+  tabs           inactive tabs are all 21 columns wide (more Claude icons =
+               shorter name), the active tab shows the full name
+               (right-click a tab: menu titled with the full name); tabs that
+               do not fit spread evenly over more status lines (max 5),
+               lined up in columns
 
 SESSIONS & WINDOWS
   F2             tree view (x=kill)
